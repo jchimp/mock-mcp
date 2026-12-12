@@ -7,6 +7,7 @@ import sys
 
 from .calllog import CallLog
 from .config import Settings
+from .oauth import FAIL_STEPS
 from .server import build_server
 
 
@@ -20,6 +21,15 @@ def parse_args(argv: list[str] | None = None) -> Settings:
     p.add_argument("--stateless", action="store_true", default=s.stateless)
     p.add_argument("--json-response", action="store_true", default=s.json_response)
     p.add_argument("--auth-token", default=s.auth_token)
+    p.add_argument("--oauth", action="store_true", default=s.oauth, help="Mock OAuth server")
+    p.add_argument("--oauth-issuer", default=s.oauth_issuer, help="Public base URL")
+    p.add_argument("--oauth-consent", action="store_true", default=s.oauth_consent)
+    p.add_argument("--oauth-token-ttl", type=int, default=s.oauth_token_ttl)
+    p.add_argument(
+        "--oauth-fail",
+        default=",".join(sorted(s.oauth_fail)),
+        help="Comma list: register,authorize,token,refresh",
+    )
     p.add_argument("--tools", default=",".join(sorted(s.tools)), help="Comma list allowlist")
     p.add_argument("--disable", default=",".join(sorted(s.disabled_tools)), help="Comma list denylist")
     p.add_argument("--extra-tools", type=int, default=s.extra_tools)
@@ -38,6 +48,11 @@ def parse_args(argv: list[str] | None = None) -> Settings:
     s.tools, s.disabled_tools, s.extra_tools = csv(a.tools), csv(a.disable), a.extra_tools
     s.latency_ms, s.jitter_ms, s.fail_rate, s.seed = a.latency_ms, a.jitter_ms, a.fail_rate, a.seed
     s.log_file = a.log_file
+    s.oauth, s.oauth_issuer, s.oauth_consent = a.oauth, a.oauth_issuer, a.oauth_consent
+    s.oauth_token_ttl, s.oauth_fail = a.oauth_token_ttl, csv(a.oauth_fail)
+    bad = s.oauth_fail - FAIL_STEPS
+    if bad:
+        p.error(f"--oauth-fail: unknown step(s) {','.join(sorted(bad))}")
     return s
 
 
@@ -55,13 +70,24 @@ def main(argv: list[str] | None = None) -> None:
 
     from .http import build_app
 
+    if settings.oauth and settings.transport == "sse":
+        print("mock-mcp: warning: OAuth needs --transport http; ignored for sse", file=sys.stderr)
+    elif settings.oauth and settings.auth_token:
+        print("mock-mcp: warning: OAuth is on; MOCK_AUTH_TOKEN is ignored", file=sys.stderr)
+
     app = build_app(mcp, settings)
     endpoint = "/sse" if settings.transport == "sse" else settings.path
+    oauth_on = getattr(mcp, "oauth_provider", None) is not None
+    auth = "oauth" if oauth_on else ("token" if settings.auth_token else "off")
     print(
         f"mock-mcp: {settings.transport} on http://{settings.host}:{settings.port}{endpoint}"
-        f" auth={'on' if settings.auth_token else 'off'}",
+        f" auth={auth}",
         file=sys.stderr,
     )
+    if oauth_on:
+        from .oauth import issuer_url
+
+        print(f"mock-mcp: OAuth issuer {issuer_url(settings)}", file=sys.stderr)
     uvicorn.run(app, host=settings.host, port=settings.port, log_level="warning")
 
 

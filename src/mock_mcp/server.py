@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 
 from .calllog import CallLog
 from .config import Settings
+from .oauth import MockOAuthProvider, auth_settings
 
 # ---------------------------------------------------------------------------
 # Fake data
@@ -156,6 +157,11 @@ def build_server(settings: Settings | None = None, log: CallLog | None = None) -
     rng = random.Random(settings.seed)
     kv: dict[str, str] = {}
 
+    # OAuth rides on the SDK's auth support, which must be set at construction time.
+    # SSE is legacy, so OAuth covers streamable HTTP only.
+    use_oauth = settings.oauth and settings.transport != "sse"
+    oauth_provider = MockOAuthProvider(settings) if use_oauth else None
+
     mcp = MCPServer(
         name=settings.name,
         version=settings.version,
@@ -163,7 +169,10 @@ def build_server(settings: Settings | None = None, log: CallLog | None = None) -
             "Mock MCP server for harness testing. Tools return fake, deterministic data. "
             "Use `echo` and `add` for smoke tests, `slow`/`fail`/`flaky` for error paths."
         ),
+        auth=auth_settings(settings) if oauth_provider else None,
+        auth_server_provider=oauth_provider,
     )
+    mcp.oauth_provider = oauth_provider  # type: ignore[attr-defined]  # for /_mock/oauth and tests
     mcp.call_log = log  # type: ignore[attr-defined]  # exposed for the HTTP admin routes and tests
     mcp.settings_snapshot = settings  # type: ignore[attr-defined]
 
@@ -371,7 +380,9 @@ def build_server(settings: Settings | None = None, log: CallLog | None = None) -
                 "jitter_ms": settings.jitter_ms,
                 "fail_rate": settings.fail_rate,
                 "seed": settings.seed,
-                "auth": bool(settings.auth_token),
+                # The static token is ignored when OAuth is on.
+                "auth": bool(settings.auth_token) and oauth_provider is None,
+                "oauth": oauth_provider is not None,
             },
             indent=2,
         )

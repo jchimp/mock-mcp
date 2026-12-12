@@ -1,6 +1,6 @@
 # mock-mcp
 
-A mock MCP server for testing agent harnesses. It gives fake, repeatable tools, resources, and prompts. You can add latency, failures, auth, and large tool lists with environment variables. It records every tool call, so a test can check what the agent did.
+A mock MCP server for testing agent harnesses. It gives fake, repeatable tools, resources, and prompts. You can add latency, failures, auth (a static token or a mock OAuth server), and large tool lists with environment variables. It records every tool call, so a test can check what the agent did.
 
 Built on the official Python SDK (`mcp` 2.x). Works with old (2025-11-25) and new (2026-07-28) protocol clients.
 
@@ -89,7 +89,12 @@ Set env vars, or use the CLI flags (`mock-mcp --help`). Flags win.
 | `MOCK_PATH` | `/mcp` | HTTP endpoint path |
 | `MOCK_STATELESS` | `0` | No session ids |
 | `MOCK_JSON_RESPONSE` | `0` | Plain JSON responses instead of SSE streams |
-| `MOCK_AUTH_TOKEN` | empty | Require `Authorization: Bearer <token>` on the MCP endpoint |
+| `MOCK_AUTH_TOKEN` | empty | Require `Authorization: Bearer <token>` on the MCP endpoint. Ignored when OAuth is on. |
+| `MOCK_OAUTH` | `0` | Run a mock OAuth server. See [Mock OAuth](#mock-oauth). |
+| `MOCK_OAUTH_ISSUER` | `http://localhost:<port>` | Public base URL that clients use to reach the server |
+| `MOCK_OAUTH_CONSENT` | `0` | Show an Approve/Deny page instead of approving at once |
+| `MOCK_OAUTH_TOKEN_TTL` | `3600` | Access token lifetime in seconds |
+| `MOCK_OAUTH_FAIL` | empty | Comma list of steps that fail on purpose: `register`, `authorize`, `token`, `refresh` |
 | `MOCK_TOOLS` | empty (all) | Comma allowlist, e.g. `echo,add,fail` |
 | `MOCK_DISABLED_TOOLS` | empty | Comma denylist |
 | `MOCK_EXTRA_TOOLS` | `0` | Add N filler tools |
@@ -99,6 +104,30 @@ Set env vars, or use the CLI flags (`mock-mcp --help`). Flags win.
 | `MOCK_SEED` | random | Makes chaos and `flaky` repeatable |
 | `MOCK_LOG_FILE` | empty | Append each call as JSONL |
 | `MOCK_NAME` | `mock-mcp` | Server name in `initialize` |
+
+## Mock OAuth
+
+Use this to test a client's OAuth flow: discovery, dynamic client registration, PKCE, refresh, and revoke. It works with streamable HTTP only (not `sse`). It approves every request and keeps all state in memory. It is not secure.
+
+```bash
+uv run mock-mcp --transport http --oauth
+claude mcp add --transport http mock-oauth http://localhost:8000/mcp   # Claude Code finds the OAuth server
+```
+
+When it is on:
+
+- A call to `/mcp` with no valid token gets `401` and a `WWW-Authenticate` header that points to `/.well-known/oauth-protected-resource/mcp`.
+- `/.well-known/oauth-authorization-server`, `/authorize`, `/token`, `/register`, and `/revoke` are served.
+- `/authorize` redirects back at once with a code. With `MOCK_OAUTH_CONSENT=1`, it shows a page at `/oauth/consent` first. Deny sends `error=access_denied`.
+- Refresh rotates both tokens. The old access token stops working.
+- `MOCK_OAUTH_TOKEN_TTL=5` forces the client to refresh after 5 seconds.
+- `MOCK_OAUTH_FAIL=refresh` makes every refresh fail with `invalid_grant`, so you can see what the client does next.
+
+**Issuer URL.** The issuer must be the URL the client uses. The default is `http://localhost:<port>`. If you map a different host port in Docker, or reach the server by another name, set `MOCK_OAUTH_ISSUER` (for example `http://localhost:8001`). The SDK refuses a plain-`http` issuer unless the host is `localhost`, `127.0.0.1`, or `[::1]`. For any other host, put HTTPS in front (for example a Cloudflare tunnel) and set `MOCK_OAUTH_ISSUER` to the HTTPS URL.
+
+**Inspect state:** `curl localhost:8000/_mock/oauth` lists registered clients, live tokens, and the settings in use. `POST /_mock/reset` also clears OAuth state.
+
+**Revoke workaround.** In `mcp` 2.x, the SDK's `/revoke` route rejects public clients (clients without a secret) with `400`. The `client_secret` field has no default, so pydantic requires it. This server replaces that one route with its own handler (`revoke_route` in `oauth.py`).
 
 ## Call log (for assertions)
 
@@ -145,9 +174,10 @@ print(server.call_log.entries())
 src/mock_mcp/
   server.py    tools, resources, prompts, fault-injection wrapper
   http.py      HTTP app: bearer auth, /healthz, /_mock routes
+  oauth.py     in-memory OAuth provider, consent page, /revoke fix
   config.py    MOCK_* settings
   calllog.py   call recorder
   __main__.py  CLI
-tests/         in-process pytest suite
+tests/         in-process pytest suite (test_oauth.py drives the HTTP app through httpx)
 scripts/smoke.py  check a running server over HTTP or stdio
 ```

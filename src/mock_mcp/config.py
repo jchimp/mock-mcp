@@ -31,6 +31,14 @@ class Settings:
     # Auth (HTTP/SSE only). Empty = no auth.
     auth_token: str = ""
 
+    # Mock OAuth authorization server (streamable HTTP only). Overrides auth_token.
+    oauth: bool = False
+    oauth_issuer: str = ""  # public base URL; empty = http://localhost:<port>
+    oauth_consent: bool = False  # show an Approve/Deny page instead of auto-approve
+    oauth_token_ttl: int = 3600  # access token lifetime in seconds
+    # Steps to fail on purpose: register, authorize, token, refresh
+    oauth_fail: frozenset[str] = field(default_factory=frozenset)
+
     # Tool selection
     tools: frozenset[str] = field(default_factory=frozenset)  # allowlist; empty = all
     disabled_tools: frozenset[str] = field(default_factory=frozenset)
@@ -58,6 +66,11 @@ class Settings:
             json_response=_env("JSON_RESPONSE", "0") in ("1", "true", "yes"),
             name=_env("NAME", "mock-mcp"),
             auth_token=_env("AUTH_TOKEN"),
+            oauth=_env("OAUTH", "0") in ("1", "true", "yes"),
+            oauth_issuer=_env("OAUTH_ISSUER"),
+            oauth_consent=_env("OAUTH_CONSENT", "0") in ("1", "true", "yes"),
+            oauth_token_ttl=int(_env("OAUTH_TOKEN_TTL", "3600")),
+            oauth_fail=_csv(_env("OAUTH_FAIL")),
             tools=_csv(_env("TOOLS")),
             disabled_tools=_csv(_env("DISABLED_TOOLS")),
             extra_tools=int(_env("EXTRA_TOOLS", "0")),

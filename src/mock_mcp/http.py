@@ -1,4 +1,4 @@
-"""HTTP wrapper: MCP endpoint plus bearer auth, health check, and call-log admin routes."""
+"""HTTP wrapper: MCP endpoint, auth (static bearer or mock OAuth), health check, admin routes."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from .config import Settings
+from .oauth import MockOAuthProvider, consent_routes, revoke_route
 
 # Mock server runs in containers and labs: accept any Host header.
 OPEN_SECURITY = TransportSecuritySettings(enable_dns_rebinding_protection=False)
@@ -64,6 +65,7 @@ def build_app(mcp: MCPServer, settings: Settings) -> Starlette:
         protected = (settings.path,)
 
     log = mcp.call_log  # type: ignore[attr-defined]
+    oauth: MockOAuthProvider | None = getattr(mcp, "oauth_provider", None)
 
     async def healthz(_: Request) -> JSONResponse:
         return JSONResponse({"status": "ok", "name": settings.name, "transport": settings.transport})
@@ -74,16 +76,32 @@ def build_app(mcp: MCPServer, settings: Settings) -> Starlette:
 
     async def reset(_: Request) -> JSONResponse:
         log.clear()
+        if oauth:
+            oauth.clear()
         return JSONResponse({"cleared": True})
+
+    async def oauth_state(_: Request) -> JSONResponse:
+        if not oauth:
+            return JSONResponse({"enabled": False})
+        return JSONResponse({"enabled": True, **oauth.snapshot()})
 
     app.router.routes.extend(
         [
             Route("/healthz", healthz, methods=["GET"]),
             Route("/_mock/calls", calls, methods=["GET"]),
             Route("/_mock/reset", reset, methods=["POST"]),
+            Route("/_mock/oauth", oauth_state, methods=["GET"]),
         ]
     )
+    if oauth:
+        app.router.routes.extend(consent_routes(oauth))
+        # Swap in a working /revoke; see revoke_route for the SDK bug it works around.
+        app.router.routes[:] = [
+            revoke_route(oauth) if getattr(r, "path", None) == "/revoke" else r
+            for r in app.router.routes
+        ]
 
-    if settings.auth_token:
+    # With OAuth on, the SDK guards the MCP path; the static token would block OAuth tokens.
+    if settings.auth_token and not oauth:
         app.add_middleware(BearerAuth, token=settings.auth_token, protected=protected)
     return app
