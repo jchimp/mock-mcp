@@ -1,0 +1,29 @@
+# docker compose up -d                 -> clean server on :8000
+# docker compose --profile chaos up -d -> also a slow, flaky, auth-protected server on :8001
+services:
+  mock-mcp:
+    build: .
+    image: mock-mcp:latest
+    ports: ["8000:8000"]
+    environment:
+      MOCK_SEED: "42"
+      MOCK_LOG_FILE: /logs/calls.jsonl
+    volumes: ["./logs:/logs"]
+    restart: unless-stopped
+
+  mock-mcp-chaos:
+    profiles: [chaos]
+    image: mock-mcp:latest
+    ports: ["8001:8000"]
+    environment:
+      MOCK_NAME: mock-mcp-chaos
+      MOCK_LATENCY_MS: "400"
+      MOCK_JITTER_MS: "800"
+      MOCK_FAIL_RATE: "0.2"
+      MOCK_SEED: "7"
+      MOCK_EXTRA_TOOLS: "60"
+      MOCK_AUTH_TOKEN: ${MOCK_AUTH_TOKEN:-changeme}
+      MOCK_LOG_FILE: /logs/chaos-calls.jsonl
+    volumes: ["./logs:/logs"]
+    depends_on: [mock-mcp]
+    restart: unless-stopped
