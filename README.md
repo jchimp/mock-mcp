@@ -21,6 +21,8 @@ make test                             # in-process test suite
 make smoke                            # check a running server
 ```
 
+For step-by-step test recipes (raw JSON-RPC, call log checks, chaos, OAuth), see [TESTING.md](TESTING.md).
+
 ## Connect a harness
 
 Streamable HTTP endpoint: `http://localhost:8000/mcp`
